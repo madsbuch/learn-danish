@@ -132,6 +132,101 @@ pub fn id_of(key: &str) -> GrammarTagId {
     GrammarTagId::derived("grammar-tag", key)
 }
 
+/// The CEFR level at which each structure is first needed in use: the
+/// usual order of courses in Danish as a foreign language, with a form's
+/// choice placed by processability (Pienemann 1998): main-clause order and
+/// inversion at A1, the past and the order in subordinate clauses at A2, the
+/// passive and sin/sit/sine at B1. A teacher's judgement, not a published
+/// list; Danish has none as detailed as this.
+/// What placement weighs an answer on a tagged item by (placement.rs).
+// Spec: PLC-5
+pub const LEVELS: &[(&str, &str)] = &[
+    ("common-gender", "A1"),
+    ("neuter", "A1"),
+    ("definite-singular", "A1"),
+    ("definite-plural", "A2"),
+    ("front-article", "B1"),
+    ("plural-er", "A1"),
+    ("plural-e", "A1"),
+    ("plural-zero", "A1"),
+    ("plural-irregular", "A2"),
+    ("genitive-s", "A2"),
+    ("compound-nouns", "B1"),
+    ("no-article", "A1"),
+    ("adjective-t", "A2"),
+    ("adjective-e", "A2"),
+    ("adjective-invariable", "B1"),
+    ("lille-smaa", "B1"),
+    ("comparison", "A2"),
+    ("adverbs", "A2"),
+    ("modal-particles", "B2"),
+    ("personal-pronouns", "A1"),
+    ("object-pronouns", "A1"),
+    ("possessives", "A1"),
+    ("sin-sit-sine", "B1"),
+    ("demonstratives", "A1"),
+    ("indefinite-pronouns", "A2"),
+    ("man", "B1"),
+    ("det-subject", "A2"),
+    ("infinitive", "A1"),
+    ("present", "A1"),
+    ("past-ede", "A2"),
+    ("past-te", "A2"),
+    ("past-strong", "A2"),
+    ("perfect", "A2"),
+    ("past-perfect", "B1"),
+    ("future", "A2"),
+    ("conditional", "B1"),
+    ("imperative", "A1"),
+    ("modal-verbs", "A2"),
+    ("passive-s", "B1"),
+    ("passive-blive", "B1"),
+    ("s-verbs", "B1"),
+    ("reflexive-verbs", "B1"),
+    ("particle-verbs", "B1"),
+    ("vaere", "A1"),
+    ("have", "A1"),
+    ("liking-opinion", "A1"),
+    ("v2", "A1"),
+    ("inversion", "A1"),
+    ("ikke-main", "A1"),
+    ("subordinate-order", "A2"),
+    ("der-er", "A1"),
+    ("cleft", "B2"),
+    ("relative", "A2"),
+    ("conjunctions", "A1"),
+    ("subordinators", "A2"),
+    ("naar-da", "B1"),
+    ("hjem-hjemme", "A2"),
+    ("yes-no-questions", "A1"),
+    ("question-words", "A1"),
+    ("tag-questions", "A2"),
+    ("ja-jo-nej", "B1"),
+    ("i-place", "A1"),
+    ("paa-place", "A1"),
+    ("ved", "A2"),
+    ("til", "A1"),
+    ("fra", "A1"),
+    ("place-preps", "A1"),
+    ("med-uden", "A1"),
+    ("time-preps", "A2"),
+    ("fixed-prepositions", "B1"),
+    ("numbers", "A1"),
+    ("numbers-tens", "A2"),
+    ("units-first", "A2"),
+    ("ordinals", "A1"),
+    ("clock", "A1"),
+    ("dates", "A1"),
+    ("politeness", "A1"),
+    ("greetings", "A1"),
+    ("du-address", "A1"),
+];
+
+/// A tag's level (`LEVELS`), by its key.
+pub fn level_of(key: &str) -> Option<&'static str> {
+    LEVELS.iter().find(|(k, _)| *k == key).map(|(_, level)| *level)
+}
+
 /// Every tag's key, for the tutor's tool schemas (an enum).
 pub fn keys() -> Vec<&'static str> {
     TAGS.iter().map(|t| t.key).collect()
@@ -841,6 +936,18 @@ mod tests {
         }
         assert_eq!(id_of("definite-singular"), id_of("definite-singular"));
         assert!(id_of("definite-singular").to_string().starts_with("gr_"));
+    }
+
+    // Spec: PLC-5
+    #[test]
+    fn every_tag_has_one_level() {
+        for t in TAGS {
+            assert!(level_of(t.key).is_some(), "{} has no level", t.key);
+        }
+        assert_eq!(LEVELS.len(), TAGS.len(), "a level for a tag that is not in TAGS");
+        for (_, level) in LEVELS {
+            assert!(crate::levels::LEVELS.contains(level), "{level}");
+        }
     }
 
     #[test]
