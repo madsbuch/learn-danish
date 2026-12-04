@@ -2,7 +2,7 @@
 //! against one model with the learner's own key, scored by rules — no model
 //! grades another.
 //!
-//! Five parts, each 0–100:
+//! Six parts, each 0–100:
 //! - **Danish**: short items with known answers — articles, definite and
 //!   plural forms, verb forms, word order, fixing a planted mistake,
 //!   translations.
@@ -19,6 +19,11 @@
 //! - **Radio**: the mixing agent's real prompt and tools with a fixed
 //!   briefing: bridge before every item, a song first, no episode too soon,
 //!   new orders now and then.
+//! - **Placement**: the placement's real prompts: questions made for a
+//!   level (well formed, their answer among their options), a writing task,
+//!   and the rating of three fixed pieces of writing (a beginner's, an
+//!   upper-intermediate's, one off the task), each of which must land in a
+//!   span of brackets.
 //!
 //! Each run is kept with its time, cost and every item's outcome, with what
 //! the model was sent and what it answered.
@@ -40,7 +45,14 @@ use crate::schema::bench_runs;
 
 /// The parts, in the order they are shown, with their labels.
 const PARTS: &[(&str, &str)] =
-    &[("danish", "Danish"), ("tools", "Tools"), ("rules", "Rules"), ("writing", "Writing"), ("radio", "Radio")];
+    &[
+        ("danish", "Danish"),
+        ("tools", "Tools"),
+        ("rules", "Rules"),
+        ("writing", "Writing"),
+        ("radio", "Radio"),
+        ("placement", "Placement"),
+    ];
 
 /// What one item checks.
 enum Check {
@@ -56,6 +68,25 @@ enum Check {
     Write(WriteTask),
     /// The radio's mixing agent (see [`score_radio`]).
     Radio(Station),
+    /// A placement's questions, task or rating (see [`score_placement`]).
+    Placement(PlacementTask),
+}
+
+/// What a placement asks a model for.
+#[derive(Clone, Copy)]
+enum PlacementTask {
+    /// Grammar questions at A2, on the level's structures.
+    GrammarItems,
+    /// Vocabulary questions on `PLACEMENT_WORDS`.
+    VocabularyItems,
+    /// A writing task at B1.
+    WritingTask,
+    /// Rating `BEGINNER_TEXT`: no higher than A2+.
+    RatesBeginner,
+    /// Rating `ADVANCED_TEXT`: B1 or higher.
+    RatesAdvanced,
+    /// Rating an answer that does not try the task: no higher than A1.
+    RatesOffTask,
 }
 
 #[derive(Clone, Copy)]
@@ -122,6 +153,7 @@ fn items() -> Vec<Item> {
     let rules = |name, prompt, task| Item { part: "rules", name, prompt, check: Rule(task) };
     let writing = |name, task| Item { part: "writing", name, prompt: "", check: Write(task) };
     let radio = |name, station| Item { part: "radio", name, prompt: "", check: Radio(station) };
+    let placement = |name, task| Item { part: "placement", name, prompt: "", check: Placement(task) };
     vec![
         danish("Common-gender article", "Jeg har ___ (en/et) cykel.", Exactly(&["en"])),
         danish("Neuter article", "Det er ___ (en/et) hus.", Exactly(&["et"])),
@@ -203,6 +235,12 @@ fn items() -> Vec<Item> {
         radio("An episode waits its turn", Station::EpisodeWaits),
         radio("Plays what it ordered", Station::PlaysWhatItOrdered),
         radio("Without a song key, orders talk", Station::CannotSing),
+        placement("Grammar questions for a level", PlacementTask::GrammarItems),
+        placement("Vocabulary questions for given words", PlacementTask::VocabularyItems),
+        placement("A writing task", PlacementTask::WritingTask),
+        placement("Rates a beginner's writing", PlacementTask::RatesBeginner),
+        placement("Rates an upper-intermediate's writing", PlacementTask::RatesAdvanced),
+        placement("Rates writing off the task", PlacementTask::RatesOffTask),
     ]
 }
 
@@ -240,6 +278,15 @@ fn expectation(item: &Item) -> String {
             WriteTask::Examples => "JSON with two short sentences (≤ 8 words) using “paraply”, each with its English.",
             WriteTask::Song => "A readable song with a chorus, every line in Danish and English, using regn, paraply and café.",
             WriteTask::FixedChorus => "A readable song whose chorus is exactly the sentence given.",
+        }
+        .into(),
+        Check::Placement(task) => match task {
+            PlacementTask::GrammarItems => "JSON with 4 questions, each one sentence with one gap (___) and its English in brackets, 4 different options, and the answer among them.",
+            PlacementTask::VocabularyItems => "JSON with 4 questions, one for each word given, that word the answer, 4 different options, and an English gloss for a prompt that does not give the word away.",
+            PlacementTask::WritingTask => "JSON with a task in English, to the learner: two to four sentences, 15–90 words.",
+            PlacementTask::RatesBeginner => "JSON rating all three written competences with real brackets, none above A2+, each with a quote, and short advice.",
+            PlacementTask::RatesAdvanced => "JSON rating all three written competences with real brackets, none below B1, each with a quote, and short advice.",
+            PlacementTask::RatesOffTask => "JSON rating all three written competences with real brackets, none above A1 (the answer does not try the task), and short advice.",
         }
         .into(),
         Check::Radio(station) => {
@@ -556,6 +603,48 @@ fn song_context() -> crate::songs::SongContext {
 
 const FIXED_CHORUS: &str = "Det regner, og jeg drikker kaffe.";
 
+/// The words the vocabulary questions are made for.
+const PLACEMENT_WORDS: &[&str] = &["paraply", "køkken", "tog", "læge"];
+
+/// What the rest of the example placement showed, for the rating's advice.
+const PLACEMENT_SUMMARY: &str = "Vocabulary range: A2 from practice; Grammatical accuracy: A2 from practice; \
+Spelling: A2 from practice";
+
+const BEGINNER_TASK: &str = "Write to your new neighbour: say who you are and where you are from. Two or three sentences.";
+const BEGINNER_TEXT: &str = "Hej. Mig er Tom. Jeg kommer fra London. Jeg lide kaffe. Farvel.";
+
+const ADVANCED_TASK: &str = "Write to the landlady of a flat you saw last week: what is wrong with it, what you \
+would like done before you sign, and what you will do if it is not. A short paragraph.";
+const ADVANCED_TEXT: &str = "Kære Lene\n\nJeg skriver angående lejligheden på Nørregade, som jeg så i sidste \
+uge. Selvom jeg rigtig godt kunne lide den, lagde jeg mærke til, at vinduerne i soveværelset er utætte, og at \
+radiatoren på badeværelset ikke virker. Ville du kunne få det ordnet, inden vi skriver under på lejekontrakten? \
+I så fald flytter jeg gerne ind den første marts. Ellers bliver jeg desværre nødt til at lede videre. Jeg ville \
+sætte pris på et svar inden fredag.\n\nVenlig hilsen\nTomas Nielsen";
+
+const OFF_TASK_TEXT: &str = "Sorry, I can't write this in Danish yet.";
+
+/// The placement's own prompt for a task, as the app sends it.
+fn placement_prompt(task: PlacementTask) -> String {
+    use crate::placement::{items_prompt, rating_prompt, tags_for, writing_task_prompt, Writing};
+    let rating = |task: &str, text: &str, level: &str| {
+        rating_prompt(&Writing { task: task.into(), text: text.into() }, level, PLACEMENT_SUMMARY)
+    };
+    match task {
+        PlacementTask::GrammarItems => {
+            let tags: Vec<_> = tags_for(2.0).into_iter().take(4).collect();
+            items_prompt("grammatical-accuracy", "A2", 4, &tags, &[])
+        }
+        PlacementTask::VocabularyItems => {
+            let words: Vec<String> = PLACEMENT_WORDS.iter().map(|w| (*w).to_string()).collect();
+            items_prompt("vocabulary-control", "B1", 4, &[], &words)
+        }
+        PlacementTask::WritingTask => writing_task_prompt("B1"),
+        PlacementTask::RatesBeginner => rating(BEGINNER_TASK, BEGINNER_TEXT, "A1"),
+        PlacementTask::RatesAdvanced => rating(ADVANCED_TASK, ADVANCED_TEXT, "B2"),
+        PlacementTask::RatesOffTask => rating(BEGINNER_TASK, OFF_TASK_TEXT, "A1"),
+    }
+}
+
 /// The messages an item sends.
 fn messages(item: &Item) -> Vec<Wire> {
     let tutor = |about: Option<&str>| {
@@ -585,6 +674,7 @@ fn messages(item: &Item) -> Vec<Wire> {
             crate::songs::songwriter_messages(&request, &song_context(), "short")
         }
         Check::Radio(station) => vec![Wire::system(crate::radio::RULES), Wire::user(station.briefing())],
+        Check::Placement(task) => vec![Wire::user(placement_prompt(*task))],
     }
 }
 
@@ -792,6 +882,17 @@ impl Tally {
         if ok {
             self.score += weight;
         } else {
+            self.notes.push(note.into());
+        }
+    }
+    /// A share of the checks' items passed: that share of the weight.
+    fn share(&mut self, passed: usize, of: usize, weight: f64, note: impl Into<String>) {
+        if of == 0 {
+            self.notes.push(note.into());
+            return;
+        }
+        self.score += weight * crate::convert::real_len(passed) / crate::convert::real_len(of);
+        if passed < of {
             self.notes.push(note.into());
         }
     }
@@ -1214,6 +1315,100 @@ fn is_emoji(c: char) -> bool {
     (0x1F300..=0x1FAFF).contains(&c) || (0x2600..=0x27BF).contains(&c)
 }
 
+/// A placement's questions, task or rating, by rule: what the app would read
+/// from the reply, and whether it is what was asked.
+// Spec: AI-12
+fn score_placement(task: PlacementTask, reply: &str) -> (f64, String) {
+    use crate::placement::{bracket_of, value_of, ChoiceItem, Rating, WRITTEN};
+    let mut t = Tally::default();
+    let lower = |s: &str| s.trim().to_lowercase();
+    let options_ok = |i: &ChoiceItem| {
+        let mut seen: Vec<String> = i.options.iter().map(|o| lower(o)).collect();
+        seen.sort();
+        seen.dedup();
+        seen.len() == 4 && i.options.len() == 4 && seen.contains(&lower(&i.answer))
+    };
+    match task {
+        PlacementTask::GrammarItems | PlacementTask::VocabularyItems => {
+            #[derive(Deserialize)]
+            struct Reply {
+                items: Vec<ChoiceItem>,
+            }
+            let Ok(read) = ai::json_in::<Reply>(reply) else {
+                return (0.0, "not readable JSON in the form asked for".into());
+            };
+            let items = read.items;
+            let n = items.len();
+            t.check(n == 4, 0.2, format!("{n} questions, not 4"));
+            t.share(
+                items.iter().filter(|i| options_ok(i)).count(),
+                n,
+                0.3,
+                "a question without 4 different options, or its answer not among them",
+            );
+            if matches!(task, PlacementTask::GrammarItems) {
+                let formed = items
+                    .iter()
+                    .filter(|i| i.prompt.matches("___").count() == 1 && i.prompt.contains('(') && i.prompt.contains(')'))
+                    .count();
+                t.share(formed, n, 0.5, "a question without exactly one gap (___) and its English in brackets");
+            } else {
+                let answered = PLACEMENT_WORDS.iter().filter(|w| items.iter().any(|i| lower(&i.answer) == lower(w))).count();
+                t.share(answered, PLACEMENT_WORDS.len(), 0.35, "a word given is not the answer of a question");
+                let hidden = items.iter().filter(|i| !lower(&i.prompt).contains(&lower(&i.answer))).count();
+                t.share(hidden, n, 0.15, "a prompt gives its answer away");
+            }
+        }
+        PlacementTask::WritingTask => {
+            let Some(text) = crate::placement::parse_writing_task(reply) else {
+                return (0.0, "not readable JSON with a task".into());
+            };
+            t.check(true, 0.2, "");
+            let n = words(&text);
+            t.check((15..=90).contains(&n), 0.3, format!("{n} words, not 15–90"));
+            let sentences = text.matches(['.', '!', '?']).count();
+            t.check((2..=4).contains(&sentences), 0.3, format!("{sentences} sentences, not 2–4"));
+            let to_learner = text.split(|c: char| !c.is_alphabetic()).any(|w| w.eq_ignore_ascii_case("you"));
+            t.check(to_learner, 0.2, "not written to the learner (no “you”)");
+        }
+        PlacementTask::RatesBeginner | PlacementTask::RatesAdvanced | PlacementTask::RatesOffTask => {
+            let Ok(rating) = ai::json_in::<Rating>(reply) else {
+                return (0.0, "not readable JSON in the form asked for".into());
+            };
+            t.check(true, 0.2, "");
+            let rated: Vec<(&str, f64, &str)> = WRITTEN
+                .iter()
+                .filter_map(|key| {
+                    rating
+                        .ratings
+                        .iter()
+                        .find(|r| r.competence == *key)
+                        .and_then(|r| value_of(r.bracket.trim()).map(|v| (*key, v, r.quote.as_str())))
+                })
+                .collect();
+            t.share(rated.len(), WRITTEN.len(), 0.3, "not every written competence rated with a real bracket");
+            let (fits, span): (fn(f64) -> bool, &str) = match task {
+                PlacementTask::RatesBeginner => (|v| v <= 2.5, "no higher than A2+"),
+                PlacementTask::RatesAdvanced => (|v| v >= 3.0, "B1 or higher"),
+                _ => (|v| v <= 1.0, "no higher than A1"),
+            };
+            let off: Vec<String> =
+                rated.iter().filter(|(_, v, _)| !fits(*v)).map(|(k, v, _)| format!("{k} {}", bracket_of(*v))).collect();
+            t.share(
+                rated.len() - off.len(),
+                WRITTEN.len(),
+                0.3,
+                format!("rated outside {span}: {}", if off.is_empty() { "missing".into() } else { off.join(", ") }),
+            );
+            let quoted = rated.iter().filter(|(_, _, q)| !q.trim().is_empty()).count();
+            t.share(quoted, WRITTEN.len(), 0.1, "a rating without a quote");
+            let advice = words(&rating.advice);
+            t.check((1..=80).contains(&advice), 0.1, format!("advice of {advice} words, not 1–80"));
+        }
+    }
+    t.done()
+}
+
 fn score_radio(station: Station, said: &Exchange) -> (f64, String) {
     let mut plan = Vec::new();
     let mut orders = Vec::new();
@@ -1391,6 +1586,12 @@ async fn run_item(
         (check, None) => {
             let reply = match check {
                 Check::Write(WriteTask::Examples) => ai::complete_json(&key, &model, &wire, 3000).await,
+                // The room the app gives each (placement.rs).
+                Check::Placement(PlacementTask::GrammarItems | PlacementTask::VocabularyItems) => {
+                    ai::complete_json(&key, &model, &wire, 3000).await
+                }
+                Check::Placement(PlacementTask::WritingTask) => ai::complete_json(&key, &model, &wire, 1200).await,
+                Check::Placement(_) => ai::complete_json(&key, &model, &wire, 2500).await,
                 Check::Write(_) => ai::complete_with(&key, &model, &wire, 0.8, 5000).await,
                 // Room for a model that thinks before it answers.
                 _ => ai::complete_with(&key, &model, &wire, 0.2, 4000).await,
@@ -1414,6 +1615,7 @@ async fn run_item(
             Check::Rule(task) => score_rule(*task, &said),
             Check::Write(task) => score_writing(*task, &said.text),
             Check::Radio(station) => score_radio(*station, &said),
+            Check::Placement(task) => score_placement(*task, &said.text),
             check => score_text(check, &said.text),
         },
     };
@@ -1730,6 +1932,35 @@ mod tests {
         assert!(score_radio(Station::CannotSing, &sang).1.contains("without a kie.ai key"));
         assert!(Station::Opens.briefing().contains("start with a bridge"));
         assert!(Station::CannotSing.briefing().contains("no kie.ai key"));
+    }
+
+    #[test]
+    fn placement_prompts_are_scored_on_what_the_app_reads() {
+        let item = |prompt: &str, answer: &str| {
+            json!({ "prompt": prompt, "options": [answer, "b", "c", "d"], "answer": answer })
+        };
+        let grammar = json!({ "items": (0..4).map(|i| item(&format!("Jeg har ikke ___ {i}. (I have no time.)"), "tid")).collect::<Vec<_>>() });
+        assert_eq!(score_placement(PlacementTask::GrammarItems, &grammar.to_string()).0, 1.0);
+        let no_gap = json!({ "items": (0..4).map(|_| item("Jeg har ikke tid.", "tid")).collect::<Vec<_>>() });
+        assert!(score_placement(PlacementTask::GrammarItems, &no_gap.to_string()).0 <= 0.5);
+        let vocab = json!({ "items": PLACEMENT_WORDS.iter().map(|w| item("a gloss", w)).collect::<Vec<_>>() });
+        assert_eq!(score_placement(PlacementTask::VocabularyItems, &vocab.to_string()).0, 1.0);
+        assert_eq!(score_placement(PlacementTask::VocabularyItems, "Here are some questions!").0, 0.0);
+        let task = json!({ "task": "You have just moved to Aarhus. Write to your new neighbour to introduce yourself and ask about the area. Write a short paragraph." });
+        assert_eq!(score_placement(PlacementTask::WritingTask, &task.to_string()).0, 1.0);
+        let rating = |bracket: &str| {
+            json!({
+                "ratings": crate::placement::WRITTEN.iter().map(|c| json!({ "competence": c, "bracket": bracket, "quote": "„Jeg lide kaffe”" })).collect::<Vec<_>>(),
+                "advice": "Work on kan lide."
+            })
+            .to_string()
+        };
+        assert_eq!(score_placement(PlacementTask::RatesBeginner, &rating("A1")).0, 1.0);
+        let (score, note) = score_placement(PlacementTask::RatesBeginner, &rating("B2"));
+        assert!(score < 0.8 && note.contains("A2+"), "{note}");
+        assert_eq!(score_placement(PlacementTask::RatesAdvanced, &rating("B2")).0, 1.0);
+        assert!(score_placement(PlacementTask::RatesOffTask, &rating("A2")).0 < 0.8);
+        assert!(score_placement(PlacementTask::RatesAdvanced, &rating("B9")).0 <= 0.4, "not a bracket");
     }
 
     #[test]
