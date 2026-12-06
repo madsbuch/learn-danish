@@ -66,6 +66,7 @@ mod masterylog;
 mod analytics;
 mod tutor_analytics;
 mod topics;
+mod lexicon;
 mod wordlinks;
 mod rawlog;
 mod contexts;
@@ -3156,6 +3157,41 @@ mod integration {
     }
 
     // Spec: WPR-3, WPR-4, WPR-6
+    // Spec: LOG-11
+    #[test]
+    fn a_word_taught_by_several_lessons_is_one_word_in_the_statistics() {
+        use crate::schema::{lessons, words};
+        let mut conn = scratch_db("one-word");
+        let some: Vec<LessonId> = lessons::table.select(lessons::id).limit(3).load(&mut conn).unwrap();
+        // "kop" in three lessons: with its article, without, and with capitals and spaces.
+        let copies: Vec<WordId> = some
+            .iter()
+            .zip(["en kop", "kop", " En Kop "])
+            .map(|(lesson, pl)| {
+                let id = WordId::new();
+                diesel::insert_into(words::table)
+                    .values((words::id.eq(id), words::lesson_id.eq(lesson), words::ord.eq(900), words::da.eq(pl), words::en.eq("a cup"), words::pos.eq("n-common")))
+                    .execute(&mut conn)
+                    .unwrap();
+                id
+            })
+            .collect();
+        for (n, copy) in copies.iter().enumerate() {
+            let given = ["en kop", "kob", "en kop"][n];
+            crate::wordpage::answer(&mut conn, crate::wordpage::WordAnswer { word_id: *copy, mode: "type".into(), given: given.into(), run: format!("run-{n}"), signals: None, table: None, row: None }).unwrap();
+        }
+        // One row in the list, with every copy's answers.
+        let listed: Vec<analytics::MetWord> = analytics::met_words(&mut conn).unwrap().into_iter().filter(|w| crate::lexicon::key(&w.da) == "kop").collect();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!((listed[0].id, listed[0].attempts, listed[0].wrong), (copies[0], 3, 1));
+        // Its page is the same from any copy.
+        let page = analytics::met_word(&mut conn, copies[2]).unwrap();
+        assert_eq!((page.word.id, page.history.attempts, page.lessons.len()), (copies[0], 3, 3));
+        // And the hardest words name it once.
+        let hard = analytics::hard_items(&mut conn, "word", &analytics::Filter::default(), 200).unwrap();
+        assert_eq!(hard.iter().filter(|h| crate::lexicon::key(&h.title) == "kop").map(|h| h.attempts).collect::<Vec<_>>(), [3]);
+    }
+
     // Spec: WPR-10
     #[test]
     fn a_words_page_lists_the_sentences_that_use_it_not_ones_that_start_alike() {
@@ -6051,12 +6087,13 @@ INSERT INTO files (id, kind, name, mime, size, sha256, bytes, created_at) VALUES
         let topic = stats(&mut conn, &Subject { topic: Some("food".into()), ..Default::default() }, "exercise", &all).unwrap();
         assert_eq!(topic.attempts, 4, "a domain takes its topics' answers in");
         let detail = crate::contexts::topic_detail(&mut conn, "food.drinks", &all).unwrap();
-        let glass = detail.words.iter().find(|w| w.word_id == glas).unwrap();
+        // Its head may be another copy: it stands for every copy.
+        let glass = detail.words.iter().find(|w| crate::lexicon::key(&w.da) == "glas").unwrap();
         assert_eq!((glass.attempts, glass.correct), (4, 3));
         let page = crate::contexts::topics_page(&mut conn, &all).unwrap();
         assert!(page.domains.iter().any(|d| d.domain.topic.key == "food" && d.topics.iter().any(|t| t.topic.key == "food.drinks" && t.attempts == 4)));
         let words = crate::contexts::structure_words(&mut conn, "definite-singular", &all).unwrap();
-        let glass = words.iter().find(|w| w.word_id == glas).unwrap();
+        let glass = words.iter().find(|w| crate::lexicon::key(&w.da) == "glas").unwrap();
         assert_eq!((glass.attempts, glass.correct, glass.forms.clone()), (1, 0, vec!["glasset".to_string()]));
         let words = crate::contexts::structure_words(&mut conn, "adjective-t", &all).unwrap();
         assert!(words.iter().all(|w| w.word_id != glas), "stort is the adjective-t there, not glas: {words:?}");

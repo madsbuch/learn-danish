@@ -3598,10 +3598,16 @@ pub async fn tutor_talk_about(
         let mut guard = db.lock();
         let conn = &mut *guard;
         let (danish, meaning): (String, String) = match item_kind.as_str() {
-            "word" => crate::schema::words::table
-                .find(WordId::parse(&item_id).map_err(|e| Error::msg(e.to_string()))?)
-                .select((crate::schema::words::da, crate::schema::words::en))
-                .first(conn)?,
+            // A word's conversation is its word's, whichever copy it is
+            // opened from: the oldest copy names it.
+            // Spec: LOG-11, WPR-5
+            "word" => {
+                let head = crate::lexicon::Lexicon::load(conn)?.head(item_id.trim()).to_string();
+                crate::schema::words::table
+                    .find(WordId::parse(&head).map_err(|e| Error::msg(e.to_string()))?)
+                    .select((crate::schema::words::da, crate::schema::words::en))
+                    .first(conn)?
+            }
             "sentence" => crate::schema::sentences::table
                 .find(SentenceId::parse(&item_id).map_err(|e| Error::msg(e.to_string()))?)
                 .select((crate::schema::sentences::da, crate::schema::sentences::en))
