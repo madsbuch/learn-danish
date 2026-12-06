@@ -164,6 +164,7 @@ pub fn direction(exercise: &str) -> &'static str {
         "sceneWhere" => "picture→da place",
         "storyQuestion" => "story→answer",
         "sayIt" | "game:say" | "word:say" => "da→speech",
+        "word:form" => "form→da typed",
         "dialogueSay" => "en→speech",
         "checkin" | "checkinMistake" => "conversation",
         _ => "",
