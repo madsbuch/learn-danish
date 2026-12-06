@@ -3156,6 +3156,27 @@ mod integration {
     }
 
     // Spec: WPR-3, WPR-4, WPR-6
+    // Spec: WPR-10
+    #[test]
+    fn a_words_page_lists_the_sentences_that_use_it_not_ones_that_start_alike() {
+        use crate::schema::{sentences, words};
+        let mut conn = scratch_db("word-sentences");
+        let lesson: LessonId = words::table.select(words::lesson_id).first(&mut conn).unwrap();
+        let word = WordId::new();
+        diesel::insert_into(words::table)
+            .values((words::id.eq(word), words::lesson_id.eq(lesson), words::ord.eq(900), words::da.eq("en bog"), words::en.eq("a book"), words::pos.eq("n")))
+            .execute(&mut conn)
+            .unwrap();
+        for (ord, da) in [(900, "Det er et svært bogstav."), (901, "Hun bogfører hver fredag."), (902, "Jeg læser bogen i toget.")] {
+            diesel::insert_into(sentences::table)
+                .values((sentences::id.eq(SentenceId::new()), sentences::lesson_id.eq(lesson), sentences::ord.eq(ord), sentences::da.eq(da), sentences::en.eq("-"), sentences::endings.eq("[]")))
+                .execute(&mut conn)
+                .unwrap();
+        }
+        let listed: Vec<String> = analytics::met_word(&mut conn, word).unwrap().examples.into_iter().map(|e| e.da).collect();
+        assert_eq!(listed, ["Jeg læser bogen i toget."]);
+    }
+
     #[test]
     fn a_words_page_logs_its_answers_and_leaves_the_schedule_and_xp_alone() {
         use crate::schema::{attempts, reviews, words};
