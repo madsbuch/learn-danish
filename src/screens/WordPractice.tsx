@@ -25,7 +25,7 @@ import { api, errorMessage } from "../lib/api";
 import { fileUrl } from "../lib/files";
 import { hapticAlmost, hapticRight, hapticWrong } from "../lib/haptics";
 import { playAlmost, playCorrect, playWrong } from "../lib/sounds";
-import type { LessonId, MetWordDetail, WordAnswered, WordFormTable, WordId } from "../lib/schemas";
+import type { LessonId, MetWordDetail, SentenceId, WordAnswered, WordFormTable, WordId } from "../lib/schemas";
 
 /*
  * A word's own page (lessons/word.json): one word, practised as often as
@@ -48,11 +48,14 @@ export function WordPractice({
   wordId,
   onBack,
   onOpenLesson,
+  onOpenSentence,
   onOpenAnswers,
 }: {
   wordId: WordId;
   onBack: () => void;
   onOpenLesson: (id: LessonId) => void;
+  /** A course sentence's own page (lessons/sentence.json). */
+  onOpenSentence: (id: SentenceId) => void;
   /** The word's answers and mistakes, under Progress. */
   onOpenAnswers: () => void;
 }) {
@@ -127,12 +130,14 @@ export function WordPractice({
       <div className="word-parts">
         <Segmented value={part} options={PARTS} onChange={setPart} />
       </div>
-      {part === "hear" ? <Hear detail={detail} onOpenLesson={onOpenLesson} onOpenAnswers={onOpenAnswers} /> : null}
+      {part === "hear" ? (
+        <Hear detail={detail} onOpenLesson={onOpenLesson} onOpenSentence={onOpenSentence} onOpenAnswers={onOpenAnswers} />
+      ) : null}
       {part === "write" ? (
         <Write
-          wordId={wordId}
-          detail={detail}
-          run={run.current}
+          da={word.da}
+          en={word.en}
+          answer={(mode, given, at) => api.wordPracticeAnswer({ wordId, mode, given, run: run.current, ...at })}
           forms={verb ? forms : undefined}
           onAskForms={() => {
             setAsk(formsAsk(word.da, wordId));
@@ -141,7 +146,13 @@ export function WordPractice({
           onHiding={setHiding}
         />
       ) : null}
-      {part === "say" ? <Say wordId={wordId} da={word.da} en={word.en} run={run.current} /> : null}
+      {part === "say" ? (
+        <Say
+          da={word.da}
+          en={word.en}
+          onSaid={(heard) => api.wordPracticeAnswer({ wordId, mode: "say", given: heard, run: run.current })}
+        />
+      ) : null}
       {part === "talk" ? <WordTalkMessages talk={talk} /> : null}
     </Screen>
   );
@@ -151,10 +162,12 @@ export function WordPractice({
 function Hear({
   detail,
   onOpenLesson,
+  onOpenSentence,
   onOpenAnswers,
 }: {
   detail: MetWordDetail;
   onOpenLesson: (id: LessonId) => void;
+  onOpenSentence: (id: SentenceId) => void;
   onOpenAnswers: () => void;
 }) {
   const word = detail.word;
@@ -181,13 +194,16 @@ function Hear({
       {detail.examples.length > 0 ? (
         <Section title="In sentences">
           <List>
-            {detail.examples.map((example) => (
+            {detail.examples.map(({ da, en, sentenceId }) => (
+              // Spec: SPR-1
               <ListItem
-                key={example.da}
-                selectable
-                title={<Text tone="danish">{example.da}</Text>}
-                subtitle={example.en}
-                trailing={<SpeakButton text={example.da} />}
+                key={da}
+                selectable={!sentenceId}
+                title={<Text tone="danish">{da}</Text>}
+                subtitle={en}
+                label={sentenceId ? `${da}: practise it` : undefined}
+                onClick={sentenceId ? () => onOpenSentence(sentenceId) : undefined}
+                trailing={<SpeakButton text={da} />}
               />
             ))}
           </List>
@@ -210,7 +226,7 @@ function Hear({
 }
 
 /** Says the word as a go starts, with buttons to hear it again. */
-function HearPrompt({ da, round }: { da: string; round: number }) {
+export function HearPrompt({ da, round }: { da: string; round: number }) {
   useSayOnce(da, "", `${da}-${round}`);
   return <ListenButtons text={da} />;
 }
@@ -225,24 +241,34 @@ export function formsAsk(da: string, wordId: WordId): string {
   return `Write the forms of “${da}” (${wordId}) with set_word_forms, so I can practise writing them on its page. Change nothing else.`;
 }
 
-// Spec: WPR-3, WPR-7, WPR-8
-function Write({
-  wordId,
-  detail,
-  run,
+/** How a go was written, as the answer commands take it. */
+export type WriteMode = "copy" | "type" | "dictation" | "form-copy" | "form";
+
+/**
+ * Writing a word or a sentence, go after go (a sentence's page uses it too):
+ * copied, from its meaning, from hearing it, or, for a verb, its forms.
+ */
+// Spec: WPR-3, WPR-7, WPR-8, SPR-3, SPR-7
+export function Write({
+  da,
+  en,
+  answer,
+  sentence = false,
   forms,
   onAskForms,
   onHiding,
 }: {
-  wordId: WordId;
-  detail: MetWordDetail;
-  run: string;
+  da: string;
+  en: string;
+  /** Checks one go (and logs it, as its page does). */
+  answer: (mode: WriteMode, given: string, at?: { table: number; row: number }) => Promise<WordAnswered>;
+  /** A sentence: shown smaller, and checked word by word. */
+  sentence?: boolean;
   /** A verb's forms: null until made; undefined for a word that is not a verb. */
-  forms: WordFormTable[] | null | undefined;
-  onAskForms: () => void;
+  forms?: WordFormTable[] | null;
+  onAskForms?: () => void;
   onHiding: (hiding: boolean) => void;
 }) {
-  const word = detail.word;
   // Copying first: a word is often still being learnt to spell.
   const [from, setFrom] = useState<From>("copy");
   const [typed, setTyped] = useState("");
@@ -289,13 +315,7 @@ function Write({
     try {
       const mode =
         from === "copy" ? "copy" : from === "meaning" ? "type" : from === "hearing" ? "dictation" : showForms ? "form-copy" : "form";
-      const result = await api.wordPracticeAnswer({
-        wordId,
-        mode,
-        given,
-        run,
-        ...(from === "forms" ? { table, row } : {}),
-      });
+      const result = await answer(mode, given, from === "forms" ? { table, row } : undefined);
       // Straight on to the next go: the box empties and keeps the keyboard.
       // Spec: WPR-7
       setLast({ result, person: asked ? asked.person : null });
@@ -336,7 +356,7 @@ function Write({
           <Choice selected={from === "hearing"} onClick={() => restart("hearing")}>
             From hearing it
           </Choice>
-          {forms !== undefined ? (
+          {forms !== undefined && onAskForms ? (
             <Choice selected={from === "forms"} onClick={() => restart("forms")}>
               Its forms
             </Choice>
@@ -347,26 +367,28 @@ function Write({
         {from === "copy" ? (
           <>
             <Inline gap={2} justify="center">
-              <Text variant="display" tone="danish" selectable>
-                {word.da}
+              <Text variant={sentence ? "headline" : "display"} tone="danish" align="center" selectable>
+                {da}
               </Text>
-              <SpeakButton text={word.da} size="sm" />
+              <SpeakButton text={da} size="sm" />
             </Inline>
             <Text variant="caption" tone="faint">
-              {word.en}
+              {en}
             </Text>
           </>
         ) : from === "meaning" ? (
-          <Text variant="headline">{word.en}</Text>
+          <Text variant="headline" align="center">
+            {en}
+          </Text>
         ) : from === "hearing" ? (
-          <HearPrompt da={word.da} round={round} />
+          <HearPrompt da={da} round={round} />
         ) : needForms ? (
           // Spec: WPR-9
           <Stack gap={3} align="center">
             <Text tone="dim" align="center">
               Its forms aren't written yet. The tutor can write them in this word's conversation.
             </Text>
-            <Button variant="primary" onClick={onAskForms}>
+            <Button variant="primary" onClick={() => onAskForms?.()}>
               Ask the tutor for its forms
             </Button>
           </Stack>
@@ -435,9 +457,11 @@ function Write({
             }}
           />
           <Text variant="caption" tone="faint">
-            {from === "copy" || (from === "forms" && showForms)
-              ? "Copy it letter for letter, æ, ø and å too."
-              : "You can type ae, oe and aa for æ, ø and å."}
+            {sentence
+              ? "Checked word by word. You can type ae, oe and aa for æ, ø and å."
+              : from === "copy" || (from === "forms" && showForms)
+                ? "Copy it letter for letter, æ, ø and å too."
+                : "You can type ae, oe and aa for æ, ø and å."}
           </Text>
           <Button variant="primary" size="lg" wide disabled={checking || typed.trim() === ""} onClick={() => void check()}>
             Check
@@ -494,13 +518,24 @@ function FormsTable({
   );
 }
 
-// Spec: WPR-4
-function Say({ wordId, da, en, run }: { wordId: WordId; da: string; en: string; run: string }) {
+/** Saying a word or a sentence aloud; each go is handed to `onSaid` to be checked and logged. */
+// Spec: WPR-4, SPR-4
+export function Say({
+  da,
+  en,
+  sentence = false,
+  onSaid,
+}: {
+  da: string;
+  en: string;
+  sentence?: boolean;
+  onSaid: (heard: string) => Promise<unknown>;
+}) {
   const [error, setError] = useState<string | null>(null);
   return (
     <>
       <div className="prompt-card">
-        <Text variant="display" tone="danish" selectable>
+        <Text variant={sentence ? "headline" : "display"} tone="danish" align="center" selectable>
           {da}
         </Text>
         <Text variant="caption" tone="faint">
@@ -513,9 +548,7 @@ function Say({ wordId, da, en, run }: { wordId: WordId; da: string; en: string; 
         locked={false}
         onBest={() => undefined}
         onGo={(attempt) => {
-          api
-            .wordPracticeAnswer({ wordId, mode: "say", given: attempt.heard, run })
-            .catch((cause) => setError(errorMessage(cause)));
+          onSaid(attempt.heard).catch((cause: unknown) => setError(errorMessage(cause)));
         }}
       />
     </>

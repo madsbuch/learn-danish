@@ -264,10 +264,31 @@ fn resolve(
         .collect())
 }
 
+/// The learner's words in one course sentence, in order, each once: the
+/// form it has there and the word (found as an answer's words are).
+// Spec: SPR-8
+pub fn words_of_sentence(conn: &mut Conn, id: SentenceId) -> Result<Vec<(String, WordId)>> {
+    let Some((text, endings, lesson)) =
+        sentences::table.find(id).select((sentences::da, sentences::endings, sentences::lesson_id)).first::<(String, String, LessonId)>(conn).optional()?
+    else {
+        return Ok(vec![]);
+    };
+    let tokens = crate::grammar::words_of(&text);
+    let rows: Vec<Row> = words::table.select((words::id, words::da, words::en, words::lesson_id)).load(conn)?;
+    let found = resolve(conn, &tokens, Some(id), &crate::tiles::parse(&endings), Some(lesson), &rows)?;
+    let mut out: Vec<(String, WordId)> = Vec::new();
+    for ((written, _), word) in tokens.into_iter().zip(found) {
+        if let Some(word) = word.filter(|w| !out.iter().any(|(_, o)| o == w)) {
+            out.push((written, word));
+        }
+    }
+    Ok(out)
+}
+
 /// The course sentences that use a word, found as an answer's words are
 /// (any of the learner's words with the same Danish counts), in course
 /// order, at most `limit`: "kaffen" uses kaffe, "kaffebar" does not.
-pub fn sentences_using(conn: &mut Conn, da: &str, limit: usize) -> Result<Vec<(String, String)>> {
+pub fn sentences_using(conn: &mut Conn, da: &str, limit: usize) -> Result<Vec<(SentenceId, String, String)>> {
     use crate::schema::sentence_tokens as st;
     let lower = crate::singalong::bare(da).to_lowercase();
     if lower.is_empty() || lower.contains(' ') || limit == 0 {
@@ -288,7 +309,7 @@ pub fn sentences_using(conn: &mut Conn, da: &str, limit: usize) -> Result<Vec<(S
         .order((lessons::ord, sentences::ord))
         .select((sentences::id, sentences::da, sentences::en, sentences::endings, sentences::lesson_id))
         .load(conn)?;
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut out: Vec<(SentenceId, String, String)> = Vec::new();
     for (id, text, en, endings, lesson) in all {
         if out.len() >= limit {
             break;
@@ -299,11 +320,11 @@ pub fn sentences_using(conn: &mut Conn, da: &str, limit: usize) -> Result<Vec<(S
         let could = annotated.contains(&id)
             || endings.iter().any(|e| crate::singalong::bare(&e.base).to_lowercase() == lower)
             || tokens.iter().any(|(_, t)| crate::singalong::same_word(t, &lower));
-        if !could || out.iter().any(|(d, _)| *d == text) {
+        if !could || out.iter().any(|(_, d, _)| *d == text) {
             continue;
         }
         if resolve(conn, &tokens, Some(id), &endings, Some(lesson), &rows)?.iter().flatten().any(|w| ours.contains(w)) {
-            out.push((text, en));
+            out.push((id, text, en));
         }
     }
     Ok(out)
